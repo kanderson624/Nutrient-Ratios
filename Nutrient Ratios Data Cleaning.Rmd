@@ -1,0 +1,143 @@
+---
+title: "Nutrient Ratios Data Cleaning"
+author: "Kenny Anderson"
+date: "2026-12-18"
+output: html_document
+---
+
+## Setup
+```{r, setup, include=FALSE}
+options(scipen =999)
+```
+
+```{r warning=FALSE, message=FALSE}
+library(tidyverse)
+library(sf)
+library(patchwork)
+```
+
+## Load in Data
+
+```{r}
+soil_df = read.csv("Data/soil_nutrient_qc_primflag_v26.2_20260324.csv")
+surfacewater_df = read.csv("Data/surface_water_nutrient_qc_primflag_v26.2_20260324.csv")
+acreage_df = read.csv("Data/H2Ohio_2025_runoff_prevention.csv")
+drain_df = read.csv("Data/h2ohio_proj_codes_cover.csv")
+odnr_db = read.csv("Data/odnr_database_20250217.csv")
+```
+
+## Clean data: 
+Pruned out any nutrient values with QC flags. If we're missing data that you think should be there let me know and we can pull those back in and play with them.  I have included event type, but note that it wasn't recorded until 2023. 
+```{r}
+# take out flagged data
+surfacewater_df <- surfacewater_df %>% filter(UNUT_primary_flag %in% c(0),FNUT_primary_flag %in% c(0, 1), samp_type == "sample")
+
+# take just the variables of interest and strip out all the extra stuff: 
+surfacewater_df <- surfacewater_df %>% select(project_code, coord_y, coord_x, datetime, location, location_name, event_type, wdepth_cm, phys_wtemp_C, phys_pH, phys_do_mgL, phys_do_pct, phys_spec_cond, phys_turb_fnu, tn_mgL, tp_mgL, nitrate_nitrite_mgL, tkn_mgL, total_ammonia_mgL, urea_mgL, drp_mgL, chloride_mgL, sulfate_mgL, silica_mgL, UNUT_primary_flag, UNUT_primary_flag_details, FNUT_primary_flag, FNUT_primary_flag_details)
+```
+
+## Only inlets and outlets: 
+```{r}
+inlets <- c("SJRE_01", "SJRE_02", "SJRE_03", "SJRE_06", "OAKW_20", "OAKW_21", "OAKW_22", "FORB_09", "FORB_15", "UPPB_01", "REDB_09", "MARR_01", "MARR_07", "LITP_01", "LITP_09", "MAGM_03", "MAGM_01", "MAGM_06", "NORR_01", "BAUD_01", "BAUD_08", "BAUD_05", "BROP_01", "BWLK_01", "MERW_01", "MERW_06", "MERW_11", "SPRC_06", "SPRC_05", "STMA_01", "TIPC_01", "WALC_01", "OLDS_04", "CBMC_03", "SRHE_13", "OTTS_02", "SPES_03", "SPES_04", "SJCO_05", "SJCO_13", "SJCO_14", "WEIP_20")
+
+outlets <- c("SJRE_05", "SJRE_41", "SJRE_10", "OAKW_01", "FORB_17", "REDB_01", "UPPB_02", "MARR_08", "MARR_09", "LITP_10", "MAGM_05", "MAGM_04", "MAGM_08", "MAGM_02", "MAGM_07", "NORR_02", "BAUD_02", "BAUD_04", "BAUD_06", "BROP_07", "BWLK_05", "MERW_05", "MERW_08", "MERW_13", "SPRC_02", "SPRC_04", "STMA_03", "TIPC_02", "TIPC_03", "WALC_04", "BROP_02", "BROP_03", "BROP_04", "BROP_05", "BROP_06", "OLDS_05", "CBMC_01", "CBMC_02", "CBMC_09", "CBMC_10", "OTTS_01", "OTTS_03", "SRHE_05", "SRHE_10", "SRHE_11", "SPES_02", "SJCO_01", "SJCO_02", "SJCO_12", "SJCO_06", "WEIP_17", "WEIP_18", "WEIP_19")
+
+surfacewater_df <- surfacewater_df %>%
+  mutate(inlet_outlet = case_when(location %in% inlets ~ "inlet", location %in% outlets ~ "outlet",TRUE ~ NA_character_))
+
+# filter out everything that's not an inlet/outlet
+surfacewater_df <- surfacewater_df %>% filter(!is.na(inlet_outlet))
+```
+
+## Grouping for complex hydrology: 
+We're going to make a column called project_code_complex. This column should make all inlets and outlets comparable without mixing together the multiple flowpaths in sites that have them. 
+```{r}
+# make complex hydrology project code column
+surfacewater_df <- surfacewater_df %>%
+  mutate(
+    project_code_complex = case_when(
+      project_code == "SJCO" & location %in% c("SJCO_05", "SJCO_01", "SJCO_02") ~ "SJCO_E",
+      project_code == "SJCO" & location %in% c("SJCO_13", "SJCO_12") ~ "SJCO_W",
+      project_code == "SJCO" & location %in% c("SJCO_14", "SJCO_06") ~ "SCJO_WW",
+      project_code == "MERW" & location %in% c("MERW_01", "MERW_05") ~ "MERW1",
+      project_code == "MERW" & location %in% c("MERW_06", "MERW_08") ~ "MERW2",
+      project_code == "MERW" & location %in% c("MERW_11", "MERW_13") ~ "MERW3",
+      project_code == "BAUD" & location %in% c("BAUD_01", "BAUD_02") ~ "BAUD_moose",
+      project_code == "BAUD" & location %in% c("BAUD_08", "BAUD_04") ~ "BAUD_state",
+      project_code == "BAUD" & location %in% c("BAUD_05", "BAUD_06") ~ "BAUD_church",
+      project_code == "SJRE" & location %in% c("SJRE_01", "SJRE_02", "SJRE_03", "SJRE_05", "SJRE_41") ~ "SJRE_B",
+      project_code == "SJRE" & location %in% c("SJRE_06", "SJRE_10") ~ "SJRE_C",
+      TRUE ~ project_code))
+
+# write csv
+write_csv(surfacewater_df, "Cleaned Data/inletoutlet_df.csv")
+
+```
+
+## quick summary stats of data availability: 
+
+```{r}
+summary_df <- surfacewater_df %>%
+  filter(!is.na(datetime),inlet_outlet %in% c("inlet", "outlet")) %>%
+  mutate(date = as.Date(datetime)) %>%
+  group_by(project_code_complex, date) %>%
+  summarise(n_inlet = sum(inlet_outlet == "inlet"), n_outlet = sum(inlet_outlet == "outlet"), .groups = "drop") %>%
+  group_by(project_code_complex) %>%
+  ungroup()%>%
+  filter()
+
+# now filter out where there's no data at either the inlet or outlet for a specific date
+summary_df <- summary_df %>% filter(n_inlet > 0, n_outlet > 0)
+# how many date/wetland combos do we have to work with
+summary_df %>% count(project_code_complex, name = "n_rows")
+count(summary_df)
+```
+
+## Now to clean the soil data: 
+We may actually want the average SPSC/soil concentrations for the entire site as opposed to just at the inflow/outflow. But just in case this is what you'd prefer it's the same code as above... 
+```{r}
+# take out flagged data
+soil_df <- soil_df %>% filter(soil_primary_flag %in% c(0), samp_type == "sample")
+
+# take just the variables of interest and strip out all the extra stuff: 
+soil_df <- soil_df %>% select(project_code, coord_y, coord_x, datetime, location, location_name, tn_mgkg, tp_mgkg, m3_p_mgkg, m3_fe_mgkg, m3_al_mgkg, spsc_mgkg, soil_primary_flag)
+
+soil_df_inflowoutflow <- soil_df %>%
+  mutate(inlet_outlet = case_when(location %in% inlets ~ "inlet", location %in% outlets ~ "outlet",TRUE ~ NA_character_)) %>% filter(!is.na(inlet_outlet))
+
+# mean annual site wide soil values
+mean_soil_df <- soil_df %>%
+  mutate(year = lubridate::year(datetime)) %>%
+  group_by(project_code, year) %>%
+  summarise(across(c(tn_mgkg, tp_mgkg, m3_p_mgkg, m3_fe_mgkg, m3_al_mgkg, spsc_mgkg), ~ mean(.x, na.rm = TRUE)),.groups = "drop")
+
+# subset out only sites that are part of our df
+project_codes <- surfacewater_df %>%  distinct(project_code) %>% arrange(project_code) %>% pull(project_code)
+mean_soil_df <- mean_soil_df %>% filter(project_code %in% project_codes)
+
+# write csv
+write_csv(mean_soil_df, "Cleaned Data/mean_soil_df.csv")
+```
+
+## Wetland general stats: 
+Pull in the general stats for each wetland included in this df:
+```{r}
+# merge the drainage area from the ODNR db into the drainage area db
+drain_df <- drain_df %>%
+  left_join(odnr_db %>% select(map_label, huc12, UPST_DA_acres, project_category),  by = "map_label") %>% rename(watershed_acres = UPST_DA_acres)
+
+project_codes <- surfacewater_df %>%  distinct(project_code) %>% arrange(project_code) %>% pull(project_code)
+# subset out projects we're using
+project_summary_df <- acreage_df %>%  rename(project_code = name) %>% filter(project_code %in% project_codes) %>%  
+  distinct(project_code, .keep_all = TRUE) %>% # keep only the first row for each value
+  select(project_code, total_project_acres, restored_wetland_acres, convertedag) %>%
+  left_join(drain_df %>% select(project_code, watershed_acres, huc12, project_category, pct_urban, pct_forest, pct_agriculture, pct_other), by = "project_code")
+
+# write csv
+write_csv(project_summary_df, "Cleaned Data/project_summary_df.csv")
+```
+
+
+
+
+
